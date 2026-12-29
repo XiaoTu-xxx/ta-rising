@@ -52,6 +52,90 @@ const arenas=[
  {i:2,x:73,z:-76,h:1.45,stone:0x793838,top:0xc6784f,trim:0xffcf63},
  {i:4,x:0,z:-141,h:1.85,stone:0x414865,top:0x647192,trim:0x74ebfb}
 ]
+const frontierLimit=220
+const frontierPosts=fortsForFrontier()
+function fortsForFrontier(){
+ return [[-137,-40,0,'潮汐船坞'],[139,-44,1,'赤铜铸城'],[191,-115,2,'月桂梯田'],[-190,-112,3,'黑羽天堡']].map(([x,z,f,name])=>({x,z,f,name}))
+}
+// Shared by the terrain, minimap and patrols.
+function passZ(x,north){
+ const d=Math.abs(x)-94,side=Math.sign(x)
+ return (north?-114:-42)+Math.sin(d*.082)*6*side+Math.sin(d*.15)*2
+}
+function ridgeX(z,side){
+ return side*(186+9*Math.sin((z+40)*.071)+3*Math.cos(z*.16))
+}
+function roadDistance(x,z){
+ return Math.min(Math.abs(z-passZ(x,false)),Math.abs(z-passZ(x,true)),Math.abs(x-ridgeX(z,Math.sign(x))))
+}
+const frontierRoads=[]
+for(const side of [-1,1]){
+ for(const north of [false,true])frontierRoads.push(Array.from({length:64},(_,i)=>{
+ const x=side*(94+i*2)
+ return [x,passZ(x,north)]
+ }))
+ frontierRoads.push(Array.from({length:88},(_,i)=>[ridgeX(18-i*2,side),18-i*2]))
+}
+// Each outcrop has its own long axis, outline and access notches.
+const terraces=[
+ [-24,-25,8,4,5,.36,[1]],
+ [25,-23,6,4.4,4,-.42,[0]],
+ [-67,-54,10,6,7,-.59,[0,1]],
+ [69,-53,11,5,6,.82,[1]],
+ [-65,-98,11,5,6,.25,[0]],
+ [64,-99,8,6,5,-.42,[1]],
+ [-112,-78,13,6,6,1.12,[1]],
+ [119,-82,15,7,8,-.94,[0,1]],
+ [-152,-78,18,7,9,.27,[0,1]],
+ [161,-75,14,8,6,-.58,[1]],
+ [-201,-67,11,9,7,-.87,[0]],
+ [201,-80,16,7,8,.24,[1]],
+ [-124,1,12,5,5,-.27,[0]],
+ [116,-8,10,4,4,.43,[1]],
+ [-176,-11,14,8,7,-.21,[0,1]],
+ [183,-14,18,7,6,.33,[1]],
+ [-134,-136,18,8,8,.11,[0,1]],
+ [138,-137,15,9,7,-.27,[0]],
+ [-209,-135,7,5,4,.68,[1]],
+ [211,-139,6,8,6,-.37,[1]],
+ ...frontierPosts.map(({x,z,f})=>[x,z,17,16,7+f%3,[.12,-.2,.25,-.18][f],[0,1]])
+].map(([x,z,rx,rz,steps,angle,entries],index)=>{
+ const cos=Math.cos(angle),sin=Math.sin(angle),phase=index*2.39
+ const edge=rx*.84,width=2.3
+ const gates=entries.map(i=>i?-1:1)
+ const ring=[]
+ for(let j=0;j<128;j++){
+  const a=j*Math.PI/64,c=Math.cos(a),s=Math.sin(a)
+  const noise=.10*Math.sin(3*a+phase)+.07*Math.cos(5*a-phase)+.034*Math.sin(11*a+phase)+.018*Math.cos(19*a)
+  let r=(1+noise)/Math.hypot(c/rx,s/rz)
+  if(gates.includes(Math.sign(c))){
+   const blend=clamp((Math.abs(s*edge/c)-width-.25)/2.2,0,1)
+   r=r*blend+edge/Math.abs(c)*(1-blend)
+  }
+  ring.push(r)
+ }
+ return {x,z,rx,rz,steps,cos,sin,gates,edge,width,ring,range:Math.max(...ring,edge+steps)+2}
+})
+function terracePoint(q,u,v){
+ return [q.x+q.cos*u-q.sin*v,q.z+q.sin*u+q.cos*v]
+}
+function terraceLevel(q,x,z){
+ const u=(x-q.x)*q.cos+(z-q.z)*q.sin,v=(z-q.z)*q.cos-(x-q.x)*q.sin
+ if(Math.abs(v)<=q.width&&q.gates.includes(Math.sign(u))&&Math.abs(u)>=q.edge)
+ return Math.max(0,q.steps-Math.ceil(Math.abs(u)-q.edge))
+ const a=(Math.atan2(v,u)*64/Math.PI+128)%128,j=Math.floor(a)
+ const r=q.ring[j]+(q.ring[(j+1)%128]-q.ring[j])*(a-j)
+ return u*u+v*v<=r*r?q.steps:0
+}
+function highland(x,z){
+ for(const q of terraces){
+ if(Math.abs(x-q.x)>q.range||Math.abs(z-q.z)>q.range)continue
+ const level=terraceLevel(q,x,z)
+ if(level)return level*.4
+ }
+ return 0
+}
+
 function arenaY(x,z){
  for(const q of arenas)if(Math.abs(q.x-x)<11&&Math.abs(q.z-z)<11)return q.h*clamp((10.5-Math.hypot(x-q.x,z-q.z))/4,0,1)
  return 0
@@ -79,7 +163,7 @@ function setForts(w){
  }
  
  forts.forEach(({x,z},f)=>{
- if(w.mobs.some(m=>m.captain&&m.f===f))return
+ if(w.mobs.some(m=>m.captain&&!m.frontier&&m.f===f))return
  for(let j of [-1,0,1]){
  let X=x+j*2.6,Z=z+(j?3:-1)
  w.mobs.push({i:f%2?5:6,f,captain:!j,x:X,z:Z,X,Z,h:0,resp:0,cd:w.t+25})
@@ -102,7 +186,8 @@ function scatter(w,m,v){
  w.bolts.push({x:m.x,z:m.z,a,s:speed,r:spin,k,d:combat.shot[k],life:55})
  }}
  const aim=Math.atan2(v.dz,v.dx)
- if(m.maw)fan(10+2*(m.meals||0),5.78,turn*.65,.16+.017*(m.meals||0),.02)
+ if(m.eclipse)fan(hard?14:9,5.88,turn*.46,.17,turn%2?.022:-.022)
+ else if(m.maw)fan(10+2*(m.meals||0),5.78,turn*.65,.16+.017*(m.meals||0),.02)
  else if(k===0||k===3)fan(hard?9:6,2.7,aim+Math.PI,.19)
  else if(k===1||k===4){
  const count=(k===4?15:11)+(hard?4:0)
@@ -119,7 +204,7 @@ function recordStrike(p,t,x,z){
 }
 function injury(w,q,n,dx=0,dz=1){
  if(q.safe>w.t||q.shield>w.t||q.hurt>w.t)return
- recordStrike(q,w.t,dx,dz);q.damage=Math.max(2,n-(q.armor?5:0)-(q.traitEnd>w.t&&q.trait==='守护'?3:0));q.h-=q.damage;q.hurt=w.t+9
+ recordStrike(q,w.t,dx,dz);q.damage=Math.max(2,n-(q.elixir===1&&q.elixirEnd>w.t?4:0)-(q.armor?5:0)-(q.traitEnd>w.t&&q.trait==='守护'?3:0));q.h-=q.damage;q.hurt=w.t+9
  if(q.h>0||q.down)return
  if(w.people.some(p=>p!==q&&p.online&&!p.down&&p.h>0)){q.h=0;q.down=w.t+320;q.msg='倒地 · 等待救援';return}
  recover(w,q)
@@ -243,9 +328,40 @@ function fillRegion(w){
  let v=rand(),k=v<.47?'木':v<.63?'草':v<.67?'灵芝':z<-105?'砂':x>23&&z<-27?'矿':'石'
  place(x,z,k,.64+rand()*.56,k==='木'?(z<-100?1:x>18?2:rand()<.7?0:1):0)
  }
+ for(const side of [-1,1]){
+ for(let i=0;i<2800;i++){
+  const x=side*(96+rand()*123),z=rand()*170-154
+  if(Math.abs(z+42)<3||Math.abs(z+114)<3||Math.abs(Math.abs(x)-190)<3||frontierPosts.some(q=>Math.hypot(x-q.x,z-q.z)<12))continue
+  const roll=rand()
+  place(x,z,roll<.39?'木':roll<.56?'草':z<-106?'砂':side>0?'矿':'石',.75+rand()*.6,side>0?2:1)
+ }
+ }
  w.provisioned=false
  settleMap(w)
- for(let [i,n] of w.nodes.entries())if(w.marks?.[i])Object.assign(n,w.marks[i])
+ // Keep the original node indices so saved harvest timers still match.
+ for(const n of w.nodes){
+ if(Math.abs(n.x)<96)continue
+ const side=Math.sign(n.x)
+ if(roadDistance(n.x,n.z)<2.8){
+ const offset=3.6+n.s
+ if(Math.abs(n.x-ridgeX(n.z,side))<2.8)n.x=ridgeX(n.z,side)+Math.sign(n.x-ridgeX(n.z,side)||1)*offset
+ const center=passZ(n.x,n.z<-78)
+ if(Math.abs(n.z-center)<2.8)n.z=center+Math.sign(n.z-center||1)*offset
+ const ridge=ridgeX(n.z,side)
+ if(Math.abs(n.x-ridge)<2)n.x=ridge+Math.sign(n.x-ridge||1)*offset
+ }
+ }
+ for(const n of w.nodes){
+ if(terraces.some(q=>{
+ if(Math.abs(n.x-q.x)>q.range+3||Math.abs(n.z-q.z)>q.range+3)return false
+ const u=(n.x-q.x)*q.cos+(n.z-q.z)*q.sin,v=(n.z-q.z)*q.cos-(n.x-q.x)*q.sin
+ if(q.gates.includes(Math.sign(u))&&Math.abs(v)<q.width+1.6&&Math.abs(u)>q.edge-3&&Math.abs(u)<q.edge+q.steps+2)return true
+ const angle=Math.round(Math.atan2(v,u)*64/Math.PI+128)%128
+ const border=Math.hypot(u,v)-q.ring[angle]
+ return n.k==='木'&&Math.abs(border)<(n.z>q.z?2.6:1.15)
+ })){n.ready=1e9;n.rad=0}
+ }
+ for(let [i,n] of w.nodes.entries())if(n.ready!==1e9&&w.marks?.[i])Object.assign(n,w.marks[i])
  delete w.marks
 }
 function compactSave(w){
@@ -309,7 +425,7 @@ function slope(x,z,margin=0){
  }}
  return 0
 }
-function elevation(x,z){return plotAt({x,z})>=0?ridgeH:slope(x,z)||arenaY(x,z)}
+function elevation(x,z){return plotAt({x,z})>=0?ridgeH:slope(x,z)||highland(x,z)||arenaY(x,z)}
 function naturalSite(x,z){
  return sites.every((_,i)=>!inRidge(i,x,z,1.13))&&!slope(x,z,1.18)&&!blockedApproach(x,z)
 }
@@ -344,14 +460,35 @@ const kits={
 const trailPosts=[{i:1,x:-20,z:-7.5,name:'白鹿浅滩'},{i:2,x:23,z:-9.8,name:'红岩坡'},{i:4,x:0,z:-28,name:'雷峰脚下'}]
 const extraPlans={岩锤:['粗制台',{板:2,石:12,皮:2},{岩锤:1}],风矛:['粗制台',{板:3,皮:2,草:4},{风矛:1}]}
 // Persistent item IDs are shared with the earlier saves.
-const labels={木:'原木',石:'岩块',矿:'赤晶矿',皮:'绒簇',硬皮:'星绒',精皮:'星纹织物',板:'木板',砖:'石砖',药:'月露药',草:'月露草',油:'蜜脂',锭:'赤晶钢',砂:'星砂',皮架:'绒毡机',营火:'星火炉',仓箱:'储物箱',熔炉:'晶火炉',粗制台:'木作坊',药台:'月露台',土炉:'石窑',岭行甲:'星绒甲',赤铁刀:'赤晶刀',钱:'爪币',卷:'图纸',丝:'纤维',髓:'灵髓'}
+const labels={木:'原木',石:'岩块',矿:'赤晶矿',皮:'兽皮',硬皮:'厚兽皮',精皮:'精制兽皮',绒毡:'兽皮毡',云纱:'纤维纱',精制板:'精制木板',赤锭:'赤晶锭',止创散:'月露药',板:'木板',砖:'石砖',药:'月露药',草:'月露草',油:'蜜脂',锭:'赤晶锭',砂:'星砂',皮架:'制皮架',营火:'星火炉',仓箱:'储物箱',熔炉:'晶火炉',粗制台:'木作坊',药台:'月露台',土炉:'石窑',岭行甲:'精制皮甲',赤铁刀:'赤晶刀',钱:'爪币',卷:'图纸',丝:'纤维',髓:'灵髓'}
 const titleOf=k=>Object.hasOwn(labels,k)?labels[k]:k
 const mineGate={x:17,z:-108},mineExit={x:0,z:-172}
-const regions=p=>p.z<-160?'星砂地窟':p.z<-112?'北境雪岭':p.x<-32?'白帆湿地':p.x>32?'栗壳丘陵':p.z<-27?'风铃平原':'南湾浅林'
+const regions=p=>p.z<-160?'星砂地窟':p.x<-94?(p.z<-80?'黑羽高原':'潮汐台地'):p.x>94?(p.z<-80?'月桂山脊':'赤铜山道'):p.z<-112?'北境雪岭':p.x<-32?'白帆湿地':p.x>32?'栗壳丘陵':p.z<-27?'风铃平原':'南湾浅林'
 const trades=[
  [{草:4},{钱:3}],[{钱:4},{药:3}],[{钱:6},{卷:1}],[{钱:5},{绒毡:2}],[{钱:6},{矿:8}]
 ]
 const blueprints={林弓:2,双刃:1,星杖:3,月铃:2}
+const wardens=[
+ {name:'潮刃 · 澜舟',hint:'水刃横扫，贴近缺口后反击',token:'潮珠',relic:'返潮环',effect:'闪避后恢复 12 灵力'},
+ {name:'铸山 · 赤砧',hint:'锤击留下火池，绕场诱导落点',token:'炉心',relic:'熔火牙',effect:'普攻第三击额外造成 18 点伤害'},
+ {name:'荆棘 · 蜜罗',hint:'医师会救治同伴，先清理外围',token:'春芽',relic:'回春枝',effect:'击败敌人恢复 8 点生命'},
+ {name:'暮羽 · 玄翎',hint:'预判移动方向，红圈出现后变向',token:'夜翎',relic:'鸦影扣',effect:'穿弹反击倍率提升至 240%'}
+]
+const moonHunt={name:'蚀月兽',x:0,z:-44}
+const raidGoods=[{云纱:3,油:8,卷:2},{锭:6,砖:8,精制板:2},{药:6,髓:3,草:12},{砂:8,精皮:3,钱:15}]
+const elixirs=['疾行药','铁甲药','猎血药']
+const elixirEffects=['移动速度 +18%','受伤减少 4 点','夜晚或雨中伤害 +25%']
+const commissions=[
+ {name:'初试锋芒',key:'hunt',goal:3,reward:{板:3,药:2}},
+ {name:'夜行猎手',key:'night',goal:4,reward:{髓:3,卷:2}},
+ {name:'截断巡路',key:'patrol',goal:3,reward:{锭:4,精皮:2}},
+ {name:'破旗',key:'chief',goal:2,reward:{砂:6,云纱:4}},
+ {name:'吞月之夜',key:'eclipse',goal:1,reward:{月核:1,钱:20}}
+]
+function huntCredit(q,key){
+ q.tallies??={}
+ q.tallies[key]=(q.tallies[key]||0)+1
+}
 function progress(w){return w.work??={level:1,known:{},found:{},weather:0}}
 function gearLevel(p){return 9+(p.armor?6:0)+({猎刀:3,风矛:5,岩锤:5,赤铁刀:10,林弓:6,双刃:6,星杖:9}[p.weapon]||0)}
 function recover(w,p){
@@ -362,6 +499,60 @@ function recover(w,p){
 function special(w,p,a,pay){
  const [op,id,k]=a,t=w.t,b=p.bag,g=progress(w),near=w.site>=0&&plotAt(p)===w.site,u=w.tiles[id]
  if(p.down)return '等待队友救援'
+ if(op==='饮用'){
+ const item=elixirs[id]
+ if(!Number.isInteger(id)||!item||!b[item])return '请先在月露台制药'
+ if(p.elixir===id&&p.elixirEnd>t)return '药效仍在持续'
+ b[item]--;p.elixir=id;p.elixirEnd=t+2400
+ return item+' · 持续 120 秒'
+ }
+ if(op==='开匣'){
+ const camp=frontierPosts[id]
+ if(!Number.isInteger(id)||!camp||dist(p,camp)>4)return '请靠近阵营旗帜'
+ const chief=w.mobs.find(m=>m.frontier&&m.captain&&m.f===id)
+ if(!chief||chief.h>0||chief.resp<=t)return '先击败此处统领'
+ p.raids??={}
+ if(p.raids[id]===chief.resp)return '本次战利品已领取'
+ p.raids[id]=chief.resp
+ const reward=raidGoods[id];add(b,reward)
+ return '夺取物资 · '+Object.entries(reward).map(([k,n])=>titleOf(k)+' × '+n).join('　')
+ }
+ if(op==='领赏'){
+ if(!Number.isInteger(id)||!commissions[id])return '无此委托'
+ const task=commissions[id]
+ if((p.tallies?.[task.key]||0)<task.goal||p.claimed?.[id])return '暂无可领赏金'
+ p.claimed??={};p.claimed[id]=true;add(b,task.reward)
+ return '赏金已入袋'
+ }
+ if(op==='唤月'){
+ const beast=w.mobs.find(m=>m.eclipse)
+ if(!beast||g.weather===0||dist(p,moonHunt)>5)return '夜晚或雨夜，在封豨猎场中央召唤'
+ if(!p.kills.includes(0))return '先击败封豨'
+ if(beast.h>0||beast.resp<=t)return '蚀月兽已现身'
+ const boar=w.mobs.find(m=>m.i===0)
+ if(boar?.eng&&boar.h>0&&boar.h<boar.max)return '先结束封豨战斗'
+ if(!pay({髓:1}))return '需要灵髓 × 1'
+ if(boar){
+ boar.h=0;boar.eng=false;boar.resp=Math.max(t+100,boar.resp||0)
+ delete boar.warn;delete boar.rush
+ }
+ beast.expires=t+2400
+ beast.resp=t;beast.h=beast.max=680;beast.x=beast.X;beast.z=beast.Z
+ delete beast.stun;delete beast.freeze;delete beast.bleed;delete beast.echo;beast.cd=t+40;beast.volley=0;beast.eng=false;beast.bound=false
+ return '蚀月兽降临 · 侧移躲开星落'
+ }
+ if(op==='佩戴'){
+ if(!Number.isInteger(id)||!wardens[id]||!b[wardens[id].relic])return '请先锻造饰品'
+ p.relic=p.relic===id?null:id
+ return p.relic===id?'已佩戴 '+wardens[id].relic:'已卸下饰品'
+ }
+ if(op==='淬炼'){
+ if(!near||u?.obj!=='月铸台')return '需要月铸台'
+ if((p.temper||0)>=3)return '已达上限'
+ if(!pay({月核:1,锭:2}))return '需要月核 1、赤晶锭 2'
+ p.temper=(p.temper||0)+1
+ return '全武器伤害提升至 +'+p.temper*8+'%'
+ }
  if(op==='救援'){
  const mate=w.people.find(q=>q!==p&&q.down>t&&dist(q,p)<3)
  if(!mate)return '靠近倒地的队友'
@@ -413,6 +604,32 @@ const riches=[{x:13,z:10,reward:{卷:1,钱:4}},{x:-24,z:-36,reward:{卷:2,丝:8}
 function setupAdventure(w){
  progress(w)
  const spawn=(tag,x,z,i,more)=>{if(!w.mobs.some(m=>m.tag===tag))w.mobs.push({tag,x,z,X:x,Z:z,i,h:0,cd:w.t+24,resp:0,...more})}
+ // Sentries, rear support and a roaming pair approach from different directions.
+ const formations=[
+ [[-9,4],[-5,-5],[4,7],[8,-2],[-14,8],[3,-8],[0,1]],
+ [[-8,1],[2,-7],[-5,5],[6,4],[10,-3],[-7,-5],[1,0]],
+ [[-3,7],[7,-4],[6,2],[-6,-5],[-10,2],[1,-9],[0,-2]],
+ [[4,8],[-7,2],[8,-3],[-3,-7],[11,4],[3,-5],[-1,0]]
+ ]
+ function deploy(tag,X,Z,i,f,role,phase){
+ spawn(tag,X,Z,i,{f,captain:role==='chief',frontier:true})
+ const m=w.mobs.find(q=>q.tag===tag)
+ if(!m.role&&!m.eng){m.x=X;m.z=Z}
+ Object.assign(m,{X,Z,role,phase})
+ }
+ for(const {x,z,f} of frontierPosts){
+ formations[f].forEach(([dx,dz],j)=>deploy('frontier'+f+'-'+j,x+dx,z+dz,j%2?6:5,f,j===6?'chief':j%2?'archer':'guard',j+f))
+ }
+ for(const side of [-1,1]){
+ for(const [j,d] of [110,158,204,121,163].entries()){
+ const x=side*d,north=j>=3,f=side<0?(north?3:0):(north?2:1)
+ for(let i=0;i<(j===2?1:2);i++){
+ const X=x+i*3
+ deploy('pass'+side+'-'+j+'-'+i,X,passZ(X,north)+i*2,i?6:5,f,'patrol',j*2+side)
+ }
+ }
+ }
+ spawn('eclipse',moonHunt.x,moonHunt.z,4,{eclipse:true,resp:1e12})
  spawn('trader',-9,-9,6,{vendor:true,f:0,h:100,max:100})
  spawn('maw',0,-191,3,{maw:true})
  for(let j of [-1,1])spawn('food'+j,5*j,-188,6,{food:true})
@@ -421,6 +638,14 @@ function setupAdventure(w){
 function adventureTick(w,active){
  const t=w.t,g=progress(w)
  g.weather=t%9600>7900?2:t%9600>5300?1:0
+ const eclipse=w.mobs.find(m=>m.eclipse&&m.h>0)
+ if(eclipse){
+ const boar=w.mobs.find(m=>m.i===0)
+ if(boar)boar.resp=Math.max(boar.resp||0,t+100)
+ if(t>eclipse.expires&&!eclipse.eng){
+ eclipse.h=0;eclipse.resp=1e12;delete eclipse.warn
+ }
+ }
  const vendor=w.mobs.find(m=>m.vendor)
  if(vendor){vendor.x=-12+6*Math.sin(t/230);vendor.z=-11+1.1*Math.cos(t/150)}
  for(const p of active){
@@ -433,7 +658,7 @@ function adventureTick(w,active){
  if(m.bleed>t&&t%10===0)m.h=Math.max(1,m.h-3)
  if(m.captain&&m.eng&&m.h<m.max*.6&&!m.reinforced){
  m.reinforced=true
- for(let q of w.mobs)if(q.f===m.f&&!q.scout&&!q.vendor&&!q.captain){if(q.h<=0)q.resp=t+15;else q.eng=true}
+ for(let q of w.mobs)if(q.f===m.f&&dist(q,m)<20&&!q.scout&&!q.vendor&&!q.captain){if(q.h<=0)q.resp=t+15;else q.eng=true}
  }
  if(m.f===2&&m.eng&&t%60===0){let q=w.mobs.find(q=>q.f===2&&q.h>0&&q.h<q.max&&dist(m,q)<5);if(q)q.h=Math.min(q.max,q.h+5)}
  if(m.maw&&!m.eng)m.meals=0
@@ -444,6 +669,11 @@ function adventureTick(w,active){
  }
 }
 function installKits(){
+ recipes.疾行药=['药台',{草:4,丝:2},{疾行药:1}]
+ recipes.铁甲药=['药台',{草:4,石:4,油:1},{铁甲药:1}]
+ recipes.猎血药=['药台',{草:5,髓:1},{猎血药:1}]
+ plans.月铸台=[0,{板:4,砖:3,髓:1}]
+ for(const q of wardens)recipes[q.relic]=['月铸台',{[q.token]:1,锭:2},{[q.relic]:1}]
  Object.assign(plans,{图纸台:[0,{木:6,石:4}],纺车:[0,{木:5}],皮架:[0,{板:2,砖:2}],花圃:[0,{木:3,草:1}],灯柱:[0,{木:2,油:1}],木窗:[0,{木:2}],棚顶:[0,{木:4}],矮篱:[0,{木:1}],长凳:[0,{木:3}]})
  Object.assign(recipes,{绒毡:['皮架',{皮:2},{绒毡:1}],云纱:['纺车',{丝:3},{云纱:1}],精制板:['粗制台',{板:3,油:1},{精制板:1}],双刃:['粗制台',{板:2,绒毡:1},{双刃:1}],林弓:['粗制台',{板:3,云纱:1},{林弓:1}],星杖:['粗制台',{精制板:1,锭:2,髓:1},{星杖:1}],月铃:['图纸台',{绒毡:1,锭:1},{月铃:1}],月露草:['花圃',{丝:1},{草:4}]})
  Object.assign(kits,{双刃:{hit:11,delay:4,range:2.5,cd:46,skill:'裂影',desc:'连续割伤，闪身后撤'},林弓:{hit:23,delay:13,range:10,cd:63,skill:'散射',desc:'普攻单体，扇形齐射'},星杖:{hit:19,delay:10,range:8,cd:72,skill:'凝霜',desc:'定身目标周围的敌人'}})
@@ -514,7 +744,7 @@ function walkable(w,p,x,z){
 }
 function strikeScenery(w,p,ax,az,aoe){
  for(let n of nearNodes(w,p.x,p.z)){
- if(n.ready>w.t||Math.abs(n.x-p.x)>3.3||dist(n,p)>3.25||Math.abs(elevation(p.x,p.z))>1.15)continue
+ if(n.ready>w.t||Math.abs(n.x-p.x)>3.3||dist(n,p)>3.25||Math.abs(elevation(p.x,p.z)-elevation(n.x,n.z))>1.15)continue
  if(!aoe&&(n.x-p.x)*ax+(n.z-p.z)*az<dist(n,p)*.37)continue
  n.shake=w.t+5;w.lastCut=w.nodes.indexOf(n);w.cutAt=w.t
  n.hits-=p.weapon==='岩锤'&&['石','矿','砂'].includes(n.k)?2:1;p.impact=w.t;if(n.hits>0)continue
@@ -599,7 +829,7 @@ function action(w,p,a){
  if(w.mobile){
  if(op==='契约'){
  let m=w.mobs[id]
- if(!m||m.bound||m.h<=0||m.h>m.max*.3||dist(p,m)>3)return '靠近生命低于 30% 的猎物'
+ if(!m||m.vendor||m.bound||m.h<=0||m.h>m.max*.3||dist(p,m)>3)return '靠近生命低于 30% 的猎物'
  p.trait=[1,4,5].includes(m.i)?'守护':[2,6].includes(m.i)?'迅捷':'猛攻'
  add(b,{髓:m.rare?3:1});p.traitEnd=t+(m.rare?4800:2400);p.h=Math.min(100,p.h+15);m.freeze=t+22;m.bound=true
  return p.trait+(m.rare?' · 240 秒':' · 120 秒')}
@@ -614,7 +844,7 @@ function action(w,p,a){
  if(op==='入谷'&&near&&!p.hub){p.hub=true;p.x=0;p.z=5;return '回到溪台'}
  if(op==='神通'&&canCast(p)){if(!p.kills.includes(1)||!p.kills.includes(2))return '击败夫诸和毕方后可切换';p.magic=p.magic==='水幕'?'火羽':'水幕';return '已切换 '+p.magic}
  if(op==='修桥'&&!w.bridge&&dist(p,{x:11,z:-23})<4){
- if(!access||!pay({锭:2,板:4}))return '需赤锭 2、木板 4 和共享权限'
+ if(!access||!pay({锭:2,板:4}))return '需赤晶锭 2、木板 4 和共享权限'
  w.bridge=true;return '索桥已通 · 靠近桥头快速过桥'}
  if(op==='过桥'&&w.bridge&&Math.abs(p.x-11)<4&&Math.min(Math.abs(p.z+23),Math.abs(p.z+34))<4){
  p.z=p.z<-28?-23:-34;return '已过桥'}
@@ -661,6 +891,18 @@ function action(w,p,a){
  u.job=k;u.batch=1;if(w.mobile&&r===3)while(u.batch<3&&pay(cost))u.batch++;u.end=t+u.batch*(k==='赤锭'?(u.obj==='土炉'?900:480):100)*(room(w,id)?.8:1);return '加工中'}
  return '当前无法操作'
 }
+function movePlayer(w,p,x,z,d,speed,size){
+ let bound=w.region?frontierLimit:32,X=clamp(p.x+x/d*speed,-bound,bound),Z=clamp(p.z+z/d*speed,w.region?-156:-47,w.terrain?18:15),h=home(w)
+ if(p.z<-160){X=clamp(X,-15,15);Z=clamp(p.z+z/d*speed,-201,-170)}
+ if(w.terrain){
+
+ if(!walkable(w,p,X,Z)){
+ if(walkable(w,p,X,p.z))Z=p.z
+ else if(walkable(w,p,p.x,Z))X=p.x
+ else {X=p.x;Z=p.z}}
+ }
+ if(!Object.entries(w.tiles).some(([i,u])=>['墙','木窗','矮篱'].includes(u.obj)&&Math.abs(X-h.x-(i%size-(size-1)/2)*1.7)<.87&&Math.abs(Z-h.z-(Math.floor(i/size)-(size-1)/2)*1.7)<.87)){p.x=X;p.z=Z}
+}
 function step(w,inputs){
  stockpile(w);let t=++w.t,active=w.people.filter((p,i)=>inputs[i])
  for(let p of w.people)p.online=active.includes(p)
@@ -679,26 +921,19 @@ function step(w,inputs){
  }
  let size=gridSize(w)
  let speed=dist(p,{x:hunts[1][4],z:hunts[1][5]})<8&&!p.kills.includes(1)?.165:.29
+ if(p.elixir===0&&p.elixirEnd>t)speed*=1.18
  if(p.chill>t)speed*=.64; if(p.seals?.[3]&&w.work.weather===1)speed*=1.15
- if(w.mobile&&p.lock>t)speed*=.52; if(a.dash&&!(p.cd.dash>t)){p.cd.dash=t-(p.seals?.[0]?10:0)+(p.traitEnd>t&&p.trait==="迅捷"?32:48);p.safe=t+5;p.evade=t+5;p.swing=0;p.vx=x||z?x/d:-p.dx;p.vz=x||z?z/d:-p.dz}
+ if(w.mobile&&p.lock>t)speed*=.52; if(a.dash&&!(p.cd.dash>t)){p.cd.dash=t-(p.seals?.[0]?10:0)+(p.traitEnd>t&&p.trait==="迅捷"?32:48);if(p.relic===0)p.mp=Math.min(100,p.mp+12);p.safe=t+5;p.evade=t+5;p.swing=0;p.vx=x||z?x/d:-p.dx;p.vz=x||z?z/d:-p.dz}
  if(p.evade>t){p.fromX=p.x;p.fromZ=p.z}
  if(p.safe>t){x=p.vx;z=p.vz;d=1;speed=.82}
  p.walk=!!(x||z)
  if(p.walk){p.dx=x/d;p.dz=z/d}
- let bound=w.region?92:32,X=clamp(p.x+x/d*speed,-bound,bound),Z=clamp(p.z+z/d*speed,w.region?-156:-47,w.terrain?18:15),h=home(w)
- if(p.z<-160){X=clamp(X,-15,15);Z=clamp(p.z+z/d*speed,-201,-170)}
- if(w.terrain){
- lootNearby(w,p)
- if(!walkable(w,p,X,Z)){
- if(walkable(w,p,X,p.z))Z=p.z
- else if(walkable(w,p,p.x,Z))X=p.x
- else {X=p.x;Z=p.z}}
- }
- if(!Object.entries(w.tiles).some(([i,u])=>['墙','木窗','矮篱'].includes(u.obj)&&Math.abs(X-h.x-(i%size-(size-1)/2)*1.7)<.87&&Math.abs(Z-h.z-(Math.floor(i/size)-(size-1)/2)*1.7)<.87)){p.x=X;p.z=Z}
+ if(w.terrain)lootNearby(w,p)
+ movePlayer(w,p,x,z,d,speed,size)
  if(w.bags.some(b=>dist(b,p)<1.4))p.msg=action(w,p,['采'])
  let aim=Math.hypot(a.ax,a.az),manual=Number.isFinite(aim)&&aim>.1
  p.buffer??={}
- for(let key of ['hit','spin','spell'])if(a[key])p.buffer[key]=t+3
+ for(let key of ['hit','spin','spell'])if(a[key])p.buffer[key]=t+5
  let ax=manual?a.ax/aim:p.dx,az=manual?a.az/aim:p.dz
  let dot=m=>((m.x-p.x)*ax+(m.z-p.z)*az)/(dist(m,p)||1)
  let enemies=w.mobs.filter(m=>m.h>0&&!m.vendor&&dist(m,p)<15).sort((a,b)=>dist(a,p)-dist(b,p)+(manual?5*(dot(b)-dot(a)):0))
@@ -719,8 +954,8 @@ function step(w,inputs){
  if(!w.terrain&&!target&&key!=='spell'&&key==='hit'&&w.nodes.some(n=>n.ready<=t&&!(n.mined?.[w.people.indexOf(p)]>t)&&dist(n,p)<3))p.msg=action(w,p,['采'])
  if(target){let l=dist(target,p)||1;ax=(target.x-p.x)/l;az=(target.z-p.z)/l}
  else target={x:p.x+ax*range,z:p.z+az*range}
- p.dx=p.faceX=ax;p.dz=p.faceZ=az;p.lock=t+4
- if(key==='hit'&&p.counter>t){power=Math.round(power*1.6);p.counter=0}
+ p.dx=p.faceX=ax;p.dz=p.faceZ=az;p.lock=t+(p.weapon==='双刃'?2:3)
+ if(key==='hit'&&p.counter>t){power=Math.round(power*(p.relic===3?2.4:1.6));p.counter=0}
  if(key==='hit'){
  p.combo=p.lastHit>t-17?p.combo%3+1:1;p.lastHit=t
  if(p.combo===3){power=kit?Math.ceil(power*1.68):27;delay+=3;range+=.45}
@@ -743,21 +978,38 @@ function step(w,inputs){
  if(w.terrain&&Math.abs(elevation(m.x,m.z)-elevation(p.x,p.z))>1.1)continue; if(m.h<=0||dist(m,p)>range||key==='spell'&&m!==target||key==='hit'&&dot(m)<(p.combo===3?-.3:.18)&&dist(m,p)>.75)continue
  if(w.terrain&&p.weapon==='风矛'&&key!=='spell'&&(dot(m)<0||Math.abs((m.x-p.x)*az-(m.z-p.z)*ax)>(key==='spin'?1.12:.88)))continue
  if(key==='spin'&&p.weapon==='岩锤'&&m.warn&&!(m.resist>t)){delete m.warn;m.cd=t+27;m.resist=t+150;m.stun=t+14;p.msg='震地打断'}
- m.h-=Math.round(power*(m.i<5&&p.seals?.[1]?1.15:1)*(p.traitEnd>t&&p.trait==="猛攻"?1.2:1)*(m.stun>t?1.7:1)*clamp(1+.03*(p.lv-(hunts[m.i]?.[2]||10)),.75,1.25))
+ m.h-=Math.round((power+(p.relic===1&&key==='hit'&&p.combo===3?18:0))*(p.elixir===2&&p.elixirEnd>t&&w.work.weather?1.25:1)*(1+.08*(p.temper||0))*(m.i<5&&p.seals?.[1]?1.15:1)*(p.traitEnd>t&&p.trait==="猛攻"?1.2:1)*(m.stun>t?1.7:1)*clamp(1+.03*(p.lv-(hunts[m.i]?.[2]||10)),.75,1.25))
  if(p.weapon==='双刃')m.bleed=t+50
  if(p.weapon==='星杖'&&key==='spin'){m.stun=t+(m.i<5?10:28);delete m.warn}
- p.impact=t;p.lastPower=power
+ p.impact=t;p.lastPower=power;p.contactX=m.x;p.contactZ=m.z;p.contactTick=t
+ if(m.h>0&&m.i>=5&&!m.captain&&key==='hit'&&p.combo===3&&!m.rush){
+ const X=m.x+ax*.52,Z=m.z+az*.52
+ if(Math.abs(X)<frontierLimit&&Z<18&&Z>-156&&(!w.terrain||walkable(w,m,X,Z))){m.x=X;m.z=Z}
+ if(!m.warn)m.stun=t+5
+ }
  recordStrike(m,t,m.x-p.x,m.z-p.z);m.impact=t;m.crit=key==='hit'&&p.combo===3
  if(m.h<=0){
  if(m.i===0)w.fallen=true
  if(m.i===4&&!w.expanded&&!w.mobile){
  w.tiles=Object.fromEntries(Object.entries(w.tiles).map(([id,u])=>[(Math.floor(id/6)+1)*8+id%6+1,u]))
  w.expanded=true}
- m.resp=t+(m.i<5?1100:450);delete m.warn
+ m.resp=m.eclipse?1e12:t+(m.i<5?1100:450);delete m.warn;delete m.rush
  for(let q of active)if(!q.hub&&dist(q,m)<16){add(q.bag,m.i===6?{草:3,油:2}:m.i===5?(m.Z<-105?{硬皮:3,石:4}:{皮:3,石:4}):m.i===4||m.Z<-30?{硬皮:4,油:2}:{皮:4,油:2})
  add(q.bag,{钱:m.captain?6:2,丝:m.rare?5:2,卷:m.captain||m.rare||m.i<5?2:0})
- if(m.maw){q.maw=true;add(q.bag,{髓:4,砂:5});q.msg='饕餮 · 地窟已清除'}
- else if(m.captain){q.seals??={};q.seals[m.f]=true;q.msg=forts[m.f].loot;add(q.bag,m.f?{矿:8}:{药:2})}
+ huntCredit(q,'hunt')
+ if(w.work.weather)huntCredit(q,'night')
+ if(m.role==='patrol')huntCredit(q,'patrol')
+ if(q.relic===2)q.h=Math.min(100,q.h+8)
+ if(m.frontier&&m.captain){
+ huntCredit(q,'chief')
+ add(q.bag,{[wardens[m.f].token]:1})
+ }
+ if(m.eclipse){
+ huntCredit(q,'eclipse');add(q.bag,{月核:1,髓:2})
+ q.msg='蚀月兽已伏 · 月核入袋'
+ }
+ else if(m.maw){q.maw=true;add(q.bag,{髓:4,砂:5});q.msg='饕餮 · 地窟已清除'}
+ else if(m.captain){q.seals??={};q.seals[m.f]=true;q.msg=m.frontier?'获得 '+wardens[m.f].token:forts[m.f].loot;add(q.bag,m.f?{矿:8}:{药:2})}
  else if(m.i<5&&!q.kills.includes(m.i)){q.kills.push(m.i);if(m.i===1&&!q.magic)q.magic='水幕';q.msg='解锁 '+hunts[m.i][3]}else q.msg='猎获材料'}}
  }}}
  let outside=active.filter(q=>!q.down&&!q.hub&&(w.mobile?plotAt(q)<0:!sites.some(([x,z])=>Math.hypot(q.x-x,q.z-z)<6)))
@@ -766,17 +1018,42 @@ function step(w,inputs){
  for(let e of w.embers)for(let q of outside)if(dist(e,q)<1.48&&t%15===0)injury(w,q,6,q.x-e.x,q.z-e.z)
  for(let m of w.mobs){
  if(m.vendor)continue
- const life=m.maw?750:m.captain?184:m.rare?112:combat.hp[m.i]
- if(m.h<=0){if(m.resp>t)continue;m.bound=false;delete m.bleed;m.h=m.max=life;m.x=m.X;m.z=m.Z;m.volley=0;m.meals=0;m.reinforced=false;m.cd=t+23;m.eng=false}
+ const life=m.eclipse?680:m.frontier&&m.captain?360:m.maw?750:m.captain?184:m.rare?112:combat.hp[m.i]
+ if(m.h<=0){if(m.resp>t)continue;m.bound=false;delete m.rush;delete m.bleed;m.h=m.max=life;m.x=m.X;m.z=m.Z;m.volley=0;m.meals=0;m.reinforced=false;m.cd=t+23;m.eng=false}
  if(m.food&&w.mobs.some(n=>n.maw&&n.eng&&n.h>0))continue
- if(m.freeze>t||m.stun>t||!active.length)continue
- let p=outside.sort((a,b)=>dist(a,m)-dist(b,m))[0],d=p?dist(p,m):Infinity,line=[0,3,5].includes(m.i)
+ if(m.freeze>t||m.stun>t&&!m.rush||!active.length)continue
+ let p=outside.sort((a,b)=>dist(a,m)-dist(b,m))[0],d=p?dist(p,m):Infinity,line=m.frontier&&m.captain?false:[0,3,5].includes(m.i)
+ if(m.rush){
+ const v=m.rush
+ const x=m.x+v.dx,z=m.z+v.dz
+ if(!w.terrain||walkable(w,m,x,z)){
+ m.x=x;m.z=z
+ for(const q of outside)if(!v.hit.includes(q.skin)&&dist(m,q)<1.25){
+ v.hit.push(q.skin)
+ injury(w,q,combat.harm[m.i],v.dx,v.dz)
+ }
+ }else v.left=1
+ if(--v.left<=0){delete m.rush;scatter(w,m,v);m.cd=t+22}
+ continue
+ }
  if(m.scout&&!m.eng&&d>6&&outside.some(q=>dist(m,q)<21)&&skirmish(w,m))continue
  if(d>(m.eng?12:m.i<5?(w.region?6.6:9):m.i===6?7:5)||Math.hypot(m.x-m.X,m.z-m.Z)>14){
+ if(m.frontier){
+ const phase=t/67+m.phase
+ const patrol=m.role==='patrol'
+ const x=m.X+(patrol?8:1.8)*Math.sin(phase)
+ const z=patrol?passZ(x,m.Z<-78)+(m.i===6?1.7:-.5):m.Z+1.4*Math.cos(phase*.73)
+ const speed=Math.min(.12/(Math.hypot(x-m.x,z-m.z)||1),.1)
+ m.x+=(x-m.x)*speed;m.z+=(z-m.z)*speed
+ m.h=m.max;m.eng=false;delete m.warn
+ continue
+ }
  let x=m.X+(m.f!=null?Math.sin(t/28+m.Z)*.94:[3,5,6].includes(m.i)?(m.i===6?2.6:4)*Math.sin(t/65+m.X):0)
  if(w.region&&m.i>=5&&elevation(x,m.Z)>.2)x=m.X
  m.x+=(x-m.x)*.06;m.z+=(m.Z+(m.f==null&&m.i===6&&elevation(x,m.Z+2*Math.cos(t/65+m.X))<.2?2*Math.cos(t/65+m.X):0)-m.z)*.06;m.h=m.max;m.eng=false;delete m.warn;continue}
- if(!m.eng){m.eng=true;m.h=m.max=Math.round(life*(outside.filter(q=>dist(m,q)<14).length===2?1.55:1))}
+ if(!m.eng){
+ if(m.frontier)m.cd=t+5+(m.phase+9)%5*3
+ m.eng=true;m.h=m.max=Math.round(life*(outside.filter(q=>dist(m,q)<14).length===2?1.55:1))}
  const contact=m.i===4?2.65:m.i<5?1.74:.97; if(d<contact&&!(p.safe>t)&&!m.warn&&Math.hypot(m.x-m.X,m.z-m.Z)<9){
  let push=(contact-d)*.39
  m.x+=d?(m.x-p.x)*push/d:0;m.z+=d?(m.z-p.z)*push/d:-push
@@ -786,7 +1063,7 @@ function step(w,inputs){
  let v=m.warn
  for(let q of outside){
  let x=q.x-v.x,z=q.z-v.z,s=x*v.dx+z*v.dz
- let hit=line?s>=-.6&&s<=v.len&&Math.abs(x*v.dz-z*v.dx)<1.15:dist(q,v)<v.len
+ let hit=!line&&dist(q,v)<v.len
  if(v.extra)hit ||=v.extra.some(a=>dist(q,a)<v.len)
  if(hit)injury(w,q,combat.harm[m.i],q.x-m.x,q.z-m.z)}
  if(line&&m.i===0&&!w.fallen){
@@ -794,23 +1071,72 @@ function step(w,inputs){
  let x=X-v.x,z=Z-v.z,s=x*v.dx+z*v.dz
  if(s>0&&s<v.len+1&&Math.abs(x*v.dz-z*v.dx)<1.48){
  m.stun=t+48;w.fallen=true;if(brace){brace.ready=t+950;brace.hits=brace.hp;w.drops.push({x:X,z:Z,k:'木',amount:12,born:t})}v.len=s;p.msg='撞树破甲！贴身连击';break}}}
- if(line&&w.terrain){for(let i=0;i<v.len;i+=.22)if(elevation(m.x+v.dx*i,m.z+v.dz*i)>.6||townWall(m.x+v.dx*i,m.z+v.dz*i)){v.len=Math.max(0,i-.3);break}}
- if(line){let b=w.region?92:32;m.x=clamp(m.x+v.dx*v.len,-b,b);m.z=clamp(m.z+v.dz*v.len,w.region?-156:-47,15)}
+ if(line&&w.terrain){for(let i=0;i<v.len;i+=.22)if(plotAt({x:m.x+v.dx*i,z:m.z+v.dz*i})>=0||townWall(m.x+v.dx*i,m.z+v.dz*i)){v.len=Math.max(0,i-.3);break}}
+ if(line){
+ const cave=m.z<-160,b=cave?15:w.region?frontierLimit:32
+ const x=clamp(m.x+v.dx*v.len,-b,b),z=clamp(m.z+v.dz*v.len,cave?-201:w.region?-156:-47,cave?-170:18)
+ const left=Math.max(1,Math.ceil(v.len/.73))
+ m.rush={dx:(x-m.x)/left,dz:(z-m.z)/left,left,hit:[]}
+ delete m.warn
+ continue
+ }
  if(m.i===1&&v.len>4){for(let q of outside)if(dist(q,v)<v.len&&!(q.safe>t))q.chill=t+26}
  if(m.i===4&&m.h<m.max*.5&&m.echo!==v.end){m.echo=v.end;w.embers??=[];w.embers.push({x:m.x,z:m.z,end:t+55,shock:true})}
- if(m.i===2){w.embers??=[]
+ if(m.i===2||m.frontier&&m.captain&&m.f===1){w.embers??=[]
  for(let q of [v,...v.extra||[]]){
  w.embers.push({x:q.x,z:q.z,end:t+85})
  for(let n of nearNodes(w,q.x,q.z,3))if(n.k==='木'&&n.ready<=t&&dist(n,q)<2.7){n.ready=t+600;w.drops.push({k:'木',amount:4,x:n.x,z:n.z,born:t})}
  }}
  if(m.i===1&&v.len<4){v.len+=1.25;v.end=t+14;continue}
  scatter(w,m,v);delete m.warn;m.cd=t+(m.h<m.max*.5?12:24);continue}
- let dx=(p.x-m.x)/(d||1),dz=(p.z-m.z)/(d||1),far=[1,2,6].includes(m.i)
- if(d>(far?8:line?5:m.i===4?3.4:2.5)){if(!w.terrain||!townWall(m.x+dx*.115,m.z+dz*.115)&&plotAt({x:m.x+dx*.115,z:m.z+dz*.115})<0){m.x+=dx*.115;m.z+=dz*.115}}
+ let dx=(p.x-m.x)/(d||1),dz=(p.z-m.z)/(d||1),far=m.frontier&&m.captain||[1,2,6].includes(m.i)
+ if(m.frontier&&!far&&d>2.4&&d<6&&m.cd>t){
+ const turn=(m.phase%2?1:-1)*.1
+ const x=m.x+dx*.055+dz*turn,z=m.z+dz*.055-dx*turn
+ if(walkable(w,m,x,z)){m.x=x;m.z=z}
+ continue
+ }
+ if(far&&d<8&&m.cd>t){
+ const side=Math.sin(t/27+m.X)>0?1:-1
+ const retreat=d<3.8?-.105:0
+ const x=m.x+dx*retreat+dz*side*.073,z=m.z+dz*retreat-dx*side*.073
+ if(Math.abs(x)<frontierLimit&&z>-156&&z<18&&(!w.terrain||walkable(w,m,x,z))){m.x=x;m.z=z}
+ continue
+ }
+ if(d>(far?8:line?5:m.i===4?3.4:2.5)){if(!w.terrain||Math.abs(highland(m.x,m.z)-highland(m.x+dx*.115,m.z+dz*.115))<.52&&!townWall(m.x+dx*.115,m.z+dz*.115)&&plotAt({x:m.x+dx*.115,z:m.z+dz*.115})<0){m.x+=dx*.115;m.z+=dz*.115}}
  else if(t>=m.cd){m.warn={x:far?p.x:m.x,z:far?p.z:m.z,dx,dz,line,len:line?6:m.i===6?1.65:far?2.2:3.6,end:t+(m.i===3?14:19)}
+ if(m.frontier&&m.captain){
+ const v=m.warn,hard=m.h<m.max*.5
+ v.len=m.f===1?2.45:1.6
+ v.end=t+(hard?19:26)
+ const offsets=[[-2,-1,1,2],[1,2],[-1,1],[-1,1]][m.f]
+ if(m.f===3&&p.walk){v.x+=p.dx*2.6;v.z+=p.dz*2.6}
+ v.extra=offsets.map(n=>m.f===1?{x:v.x-dx*n*3,z:v.z-dz*n*3}:{x:v.x+dz*n*3.9,z:v.z-dx*n*3.9})
+ if(hard)v.extra.push({x:m.x,z:m.z})
+ continue
+ }
+ if(m.frontier&&line){
+ m.warn.len=Math.min(7,d+(m.captain?2.3:1.1))
+ m.warn.end=t+(m.captain?23:14)
+ }
+ if(m.frontier&&far){
+ const v=m.warn
+ if(m.f===3&&p.walk){
+ v.x+=p.dx*1.8;v.z+=p.dz*1.8
+ }
+ if(m.f===0||m.f===3)v.extra=[{x:v.x+dz*3,z:v.z-dx*3},{x:v.x-dz*3,z:v.z+dx*3}]
+ else v.extra=[{x:v.x+dx*3,z:v.z+dz*3}]
+ v.end=t+25
+ }
  if(m.maw){m.warn.len=3.1+(m.meals||0)*.45;m.warn.end=t+25}
  if(m.i===2||m.i===4){
  let v=m.warn
+ if(m.eclipse){
+ v.len=1.85;v.x=p.x;v.z=p.z;v.end=t+24
+ const phase=(m.volley||0)*.67
+ v.extra=Array.from({length:m.h<m.max/2?6:4},(_,j)=>({x:p.x+Math.cos(phase+j*Math.PI/3)*4.8,z:p.z+Math.sin(phase+j*Math.PI/3)*4.8}))
+ continue
+ }
  if(m.i===4){v.len=2.5;v.x=p.x;v.z=p.z}
  v.extra=[-1,1].map(sign=>({x:v.x+sign*4*dz,z:v.z-sign*4*dx}))
  }
