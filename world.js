@@ -64,7 +64,7 @@ function skirmish(w,m){
  if(!r)return false
  let d=dist(r,m)
  if(d>3.7){m.x+=(r.x-m.x)*.082/d;m.z+=(r.z-m.z)*.082/d}
- else if(w.t>=m.cd){r.h-=12;r.impact=w.t;m.cd=w.t+24
+ else if(w.t>=m.cd){r.h-=12;recordStrike(r,w.t,r.x-m.x,r.z-m.z);r.impact=w.t;m.cd=w.t+24
  if(r.h<=0){r.resp=w.t+300;delete r.warn;w.drops.push({x:r.x,z:r.z,k:'油',amount:2,born:w.t})}}
  return true
 }
@@ -113,9 +113,13 @@ function scatter(w,m,v){
  if(hard)fan(6,1.96,aim,.18)
  }else fan(m.captain?7:3,m.captain?2.15:.87,aim,.205)
 }
-function injury(w,q,n){
+function recordStrike(p,t,x,z){
+ const len=Math.hypot(x,z)
+ p.struck=t;p.knockX=len?x/len:0;p.knockZ=len?z/len:1
+}
+function injury(w,q,n,dx=0,dz=1){
  if(q.safe>w.t||q.shield>w.t||q.hurt>w.t)return
- q.h-=Math.max(2,n-(q.armor?5:0)-(q.traitEnd>w.t&&q.trait==='守护'?3:0));q.hurt=w.t+9
+ recordStrike(q,w.t,dx,dz);q.damage=Math.max(2,n-(q.armor?5:0)-(q.traitEnd>w.t&&q.trait==='守护'?3:0));q.h-=q.damage;q.hurt=w.t+9
  if(q.h>0||q.down)return
  if(w.people.some(p=>p!==q&&p.online&&!p.down&&p.h>0)){q.h=0;q.down=w.t+320;q.msg='倒地 · 等待救援';return}
  recover(w,q)
@@ -134,7 +138,7 @@ function moveBolts(w,outside){
  for(let q of outside)if(crossesBolt(q,b,w.t)){
  if(q.evade>w.t&&q.cd.dash>w.t&&q.counterDash!==q.cd.dash){
  q.counterDash=q.cd.dash;q.counter=w.t+40;q.msg='穿弹 · 2 秒内反击 +60%'
- }else injury(w,q,b.d)
+ }else injury(w,q,b.d,Math.cos(b.a),Math.sin(b.a))
  return false}
  return true
  })
@@ -743,7 +747,7 @@ function step(w,inputs){
  if(p.weapon==='双刃')m.bleed=t+50
  if(p.weapon==='星杖'&&key==='spin'){m.stun=t+(m.i<5?10:28);delete m.warn}
  p.impact=t;p.lastPower=power
- m.impact=t;m.crit=key==='hit'&&p.combo===3
+ recordStrike(m,t,m.x-p.x,m.z-p.z);m.impact=t;m.crit=key==='hit'&&p.combo===3
  if(m.h<=0){
  if(m.i===0)w.fallen=true
  if(m.i===4&&!w.expanded&&!w.mobile){
@@ -759,7 +763,7 @@ function step(w,inputs){
  let outside=active.filter(q=>!q.down&&!q.hub&&(w.mobile?plotAt(q)<0:!sites.some(([x,z])=>Math.hypot(q.x-x,q.z-z)<6)))
  moveBolts(w,outside)
  w.embers=(w.embers||[]).filter(e=>e.end>t)
- for(let e of w.embers)for(let q of outside)if(dist(e,q)<1.48&&t%15===0)injury(w,q,6)
+ for(let e of w.embers)for(let q of outside)if(dist(e,q)<1.48&&t%15===0)injury(w,q,6,q.x-e.x,q.z-e.z)
  for(let m of w.mobs){
  if(m.vendor)continue
  const life=m.maw?750:m.captain?184:m.rare?112:combat.hp[m.i]
@@ -784,7 +788,7 @@ function step(w,inputs){
  let x=q.x-v.x,z=q.z-v.z,s=x*v.dx+z*v.dz
  let hit=line?s>=-.6&&s<=v.len&&Math.abs(x*v.dz-z*v.dx)<1.15:dist(q,v)<v.len
  if(v.extra)hit ||=v.extra.some(a=>dist(q,a)<v.len)
- if(hit)injury(w,q,combat.harm[m.i])}
+ if(hit)injury(w,q,combat.harm[m.i],q.x-m.x,q.z-m.z)}
  if(line&&m.i===0&&!w.fallen){
  for(let [X,Z] of trees){let brace=w.terrain?w.nodes.find(n=>n.brace&&n.x===X&&n.z===Z):null;if(brace&&brace.ready>t)continue;
  let x=X-v.x,z=Z-v.z,s=x*v.dx+z*v.dz
